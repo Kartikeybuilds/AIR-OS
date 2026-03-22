@@ -1,6 +1,14 @@
+// Helper for deterministic pseudo-random values based on seed
+const getStableValue = (min, max, seed) => {
+  const pseudoRandom = Math.abs(Math.sin(seed)) * 10000;
+  const fraction = pseudoRandom - Math.floor(pseudoRandom);
+  return Math.floor(min + fraction * (max - min));
+};
+
 // Fetches realistic mock data from backend API
 export const generateRealisticData = async (cityName = "Simulated City", baseAqi = null) => {
   try {
+    const seedBase = baseAqi !== null ? baseAqi : cityName.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
     const aqiParam = baseAqi !== null ? Math.floor(baseAqi) : 50;
     
     // Fetch all connected backend endpoints concurrently with absolute URL to bypass Vite Proxy caching issues
@@ -14,7 +22,7 @@ export const generateRealisticData = async (cityName = "Simulated City", baseAqi
       fetch(`http://localhost:3001/api/profile`).then(r => r.json())
     ]);
 
-    const aqi = aqiRes.aqi || Math.floor(Math.random() * 250) + 20;
+    const aqi = aqiRes.aqi || getStableValue(20, 270, seedBase);
     
     // Extract status and suggestions from backend safety endpoint
     let status = safeRes?.status || "Moderate";
@@ -88,10 +96,10 @@ export const generateRealisticData = async (cityName = "Simulated City", baseAqi
       locationName: aqiRes.city || cityName,
       currentStatus: {
         aqi,
-        humidity: aqiRes.metrics?.humidity || Math.floor(40 + Math.random() * 40),
-        windSpeed: aqiRes.metrics?.windSpeed || Math.floor(5 + Math.random() * 15),
-        pressure: aqiRes.metrics?.pressure || Math.floor(1005 + Math.random() * 15),
-        temperature: aqiRes.metrics?.temperature || 24,
+        humidity: aqiRes.metrics?.humidity || getStableValue(40, 80, seedBase + 1),
+        windSpeed: aqiRes.metrics?.windSpeed || getStableValue(5, 20, seedBase + 2),
+        pressure: aqiRes.metrics?.pressure || getStableValue(1005, 1020, seedBase + 3),
+        temperature: aqiRes.metrics?.temperature || getStableValue(24, 30, seedBase + 4),
         status,
         safetySuggestion: safeRes?.suggestion || "",
         safetyRoutes: safeRes?.routes || ""
@@ -127,23 +135,24 @@ export const generateRealisticData = async (cityName = "Simulated City", baseAqi
         global: lbGlobal.length > 0 ? lbGlobal : [{ name: "Zurich", country: "GL", aqi: 12 }],
         india: lbIndia.length > 0 ? lbIndia : [{ name: "Shimla", country: "IN", aqi: 35 }],
         state: lbState.length > 0 ? lbState : [{ name: "Indore", country: "MP", aqi: 40 }],
-        userActivity: profRes ? profRes.activity.map(a => Math.max(0, Math.floor(Math.random() * 4))) : Array.from({ length: 30 }, () => Math.floor(Math.random() * 4))
+        userActivity: profRes ? profRes.activity.map((a, i) => getStableValue(0, 4, seedBase + i)) : Array.from({ length: 30 }, (_, i) => getStableValue(0, 4, seedBase + i))
       },
       profile: profRes || null
     };
   } catch (error) {
-    console.error("Backend offline, utilizing hyper-realistic simulated mock data:", error);
-    const aqi = baseAqi || Math.floor(Math.random() * 200) + 20;
+    console.error("Backend offline, utilizing pseudo-random stable simulated mock data:", error);
+    const seedBase = baseAqi !== null ? baseAqi : cityName.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+    const aqi = baseAqi || getStableValue(20, 220, seedBase);
     const isDangerous = aqi > 100;
     
     return {
       locationName: cityName || "Virtual City",
       currentStatus: {
         aqi,
-        humidity: Math.floor(40 + Math.random() * 40),
-        windSpeed: Math.floor(5 + Math.random() * 15),
-        pressure: Math.floor(1005 + Math.random() * 15),
-        temperature: 24,
+        humidity: getStableValue(40, 80, seedBase + 1),
+        windSpeed: getStableValue(5, 20, seedBase + 2),
+        pressure: getStableValue(1005, 1020, seedBase + 3),
+        temperature: getStableValue(24, 30, seedBase + 4),
         status: isDangerous ? "Dangerous" : "Safe",
         safetySuggestion: isDangerous ? "Wear N95 mask outside." : "Great day for a walk.",
         safetyRoutes: isDangerous ? "Alternate Indoor Paths" : "Open Parks"
@@ -157,8 +166,8 @@ export const generateRealisticData = async (cityName = "Simulated City", baseAqi
         o3: { value: Math.floor(aqi * 0.35), unit: "ppb", description: "Ground ozone.", status: isDangerous ? "alertRed" : "neonGreen" },
       },
       forecast: {
-        hourly: Array.from({ length: 6 }, (_, i) => ({ time: i === 0 ? "Now" : `+${i}h`, aqi: Math.floor(aqi + (Math.sin(i) * 10)) })),
-        daily: Array.from({ length: 7 }, (_, i) => ({ day: `Day ${i}`, aqi: Math.floor(aqi + (Math.cos(i) * 20)) }))
+        hourly: Array.from({ length: 6 }, (_, i) => ({ time: i === 0 ? "Now" : `+${i}h`, aqi: Math.floor(aqi + (Math.sin(i + seedBase) * 10)) })),
+        daily: Array.from({ length: 7 }, (_, i) => ({ day: `Day ${i}`, aqi: Math.floor(aqi + (Math.cos(i + seedBase) * 20)) }))
       },
       causes: [
         { type: "causeVehicle", impact: isDangerous ? 35 : 15 },
@@ -176,7 +185,7 @@ export const generateRealisticData = async (cityName = "Simulated City", baseAqi
         global: [{ name: "Zurich", country: "CH", aqi: 12 }, { name: "Tokyo", country: "JP", aqi: 35 }, { name: "Delhi", country: "IN", aqi: 240 }],
         india: [{ name: "Shimla", country: "HP", aqi: 35 }, { name: "Pune", country: "MH", aqi: 65 }, { name: "Indore", country: "MP", aqi: 110 }],
         state: [{ name: "Bhopal", country: "MP", aqi: 95 }, { name: "Indore", country: "MP", aqi: 110 }, { name: "Ujjain", country: "MP", aqi: 140 }],
-        userActivity: Array.from({ length: 30 }, () => Math.floor(Math.random() * 4))
+        userActivity: Array.from({ length: 30 }, (_, i) => getStableValue(0, 4, seedBase + i))
       },
       profile: null
     };

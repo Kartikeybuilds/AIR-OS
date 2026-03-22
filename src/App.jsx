@@ -49,6 +49,9 @@ function App() {
   const [activeTab, setActiveTab] = useState('home');
   const [appData, setAppData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [locationError, setLocationError] = useState(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const [isLocationFetched, setIsLocationFetched] = useState(false);
   const { t } = useLanguage();
 
   useEffect(() => {
@@ -145,62 +148,115 @@ function App() {
   useEffect(() => {
     let isMounted = true;
     
-    // ADD TIMEOUT FAILSAFE: Force loading to end after max 2 seconds
-    const failsafe = setTimeout(() => {
-      if (isMounted) {
-        setIsLoading(false);
-      }
-    }, 2000);
-
-    // DIRECT NAVIGATION FIX / MOCK DATA INSTANTLY
-    generateRealisticData("Virtual City").then(data => {
-      if (isMounted) {
-         setAppData(prev => prev || data);
-         setIsLoading(false);
-         clearTimeout(failsafe);
-      }
-    }).catch(() => {
-      if (isMounted) {
-         setIsLoading(false);
-      }
-    });
-
-    // Geolocation Engine in background (HANDLE API FAILURE)
-    if ("geolocation" in navigator) {
-      navigator.geolocation.getCurrentPosition(async (position) => {
-        try {
-          const { latitude, longitude } = position.coords;
-          const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`);
-          if (!response.ok) throw new Error("API failed");
-          const geoData = await response.json();
-          // Precise local area extraction instead of generic global borders
-          const address = geoData.address || {};
-          const preciseLocation = address.neighbourhood || address.suburb || address.city_district || address.city || address.town || address.state || "Detected Zone";
-          
-          const baseAqi = Math.abs(Math.floor(latitude + longitude)) * 2 + 10;
-          const data = await generateRealisticData(preciseLocation, baseAqi % 300);
-          if (isMounted) {
-            setAppData(data);
-            setIsLoading(false);
-          }
-        } catch (e) {
-          // Wrapped in try-catch to properly handle API failure
-          if (isMounted) {
-             setIsLoading(false);
-          }
-        }
-      }, () => {
-        if (isMounted) setIsLoading(false);
-      }, { timeout: 4000 });
-    } else {
-      if (isMounted) setIsLoading(false);
+    if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') {
+      console.warn("HTTPS Warning: Geolocation requires HTTPS to function correctly.");
     }
 
-    return () => { 
-      isMounted = false; 
-      clearTimeout(failsafe);
+    const fetchLocationData = async (latitude, longitude, isBackground = false) => {
+      try {
+        if (!isBackground && !isLocationFetched) setIsLoading(true);
+        const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`);
+        if (!response.ok) throw new Error("API failed");
+        const geoData = await response.json();
+        const address = geoData.address || {};
+        const preciseLocation = address.neighbourhood || address.suburb || address.city_district || address.city || address.town || address.state || "Detected Zone";
+        
+        const baseAqi = Math.abs(Math.floor(latitude + longitude)) * 2 + 10;
+        const data = await generateRealisticData(preciseLocation, baseAqi % 300);
+        
+        if (isMounted) {
+          setAppData(data);
+          localStorage.setItem('AIR_OS_APP_DATA', JSON.stringify(data));
+          setIsLocationFetched(true);
+          if (!isBackground) {
+            setIsLoading(false);
+            setLocationError(null);
+          }
+        }
+      } catch (e) {
+        if (isMounted && !isBackground) {
+          setLocationError("Unable to fetch location data");
+          setIsLoading(false);
+        }
+      }
     };
-  }, []); // FIX useEffect LOOP (empty dependency array guarantees it runs only once upon login)
+
+    const getGeoLocation = () => {
+      if (!isLocationFetched) setIsLoading(true);
+      setLocationError(null);
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const { latitude, longitude } = position.coords;
+          localStorage.setItem('AIR_OS_SAVED_LAT', latitude);
+          localStorage.setItem('AIR_OS_SAVED_LON', longitude);
+          fetchLocationData(latitude, longitude);
+        },
+        (error) => {
+          if (isMounted) {
+            setLocationError(error.code === 1 ? "Location access denied" : "Unable to fetch location");
+            setIsLoading(false);
+          }
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    };
+
+    const initLocation = async () => {
+      if (isLocationFetched) return;
+
+      const cachedData = localStorage.getItem('AIR_OS_APP_DATA');
+      if (cachedData) {
+        try {
+          const parsed = JSON.parse(cachedData);
+          setAppData(parsed);
+          setIsLocationFetched(true);
+          setIsLoading(false);
+          return;
+        } catch (e) {
+          localStorage.removeItem('AIR_OS_APP_DATA');
+        }
+      }
+
+      const savedLat = localStorage.getItem('AIR_OS_SAVED_LAT');
+      const savedLon = localStorage.getItem('AIR_OS_SAVED_LON');
+      
+      if (savedLat && savedLon) {
+        await fetchLocationData(parseFloat(savedLat), parseFloat(savedLon), false);
+        return;
+      }
+
+      if ("geolocation" in navigator && navigator.permissions) {
+        try {
+          const permissionStatus = await navigator.permissions.query({ name: 'geolocation' });
+          if (permissionStatus.state === 'granted') {
+            getGeoLocation();
+          } else if (permissionStatus.state === 'prompt') {
+            getGeoLocation();
+          } else {
+            if (isMounted) {
+              setLocationError("Location access denied");
+              setIsLoading(false);
+            }
+          }
+        } catch (e) {
+          getGeoLocation(); // Safari fallback
+        }
+      } else if ("geolocation" in navigator) {
+         getGeoLocation(); // Safari fallback
+      } else {
+        if (isMounted) {
+          setLocationError("Geolocation is not supported by your browser");
+          setIsLoading(false);
+        }
+      }
+    };
+
+    if (authUser && !isLocationFetched) {
+       initLocation();
+    }
+
+    return () => { isMounted = false; };
+  }, [retryCount, authUser, isLocationFetched]);
 
   if (!authUser) {
     return (
@@ -219,16 +275,41 @@ function App() {
     );
   }
 
+  if (isLoading) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-[var(--bg-color)] flex-col gap-4">
+        <div className="w-12 h-12 border-4 border-[var(--neon-purple)] border-t-transparent rounded-full animate-spin"></div>
+        <p className="text-[var(--neon-purple)] font-bold tracking-widest uppercase animate-pulse">Detecting your location...</p>
+      </div>
+    );
+  }
+
+  if (locationError) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-[var(--bg-color)] flex-col gap-6 text-textColor">
+        <MapPin className="w-16 h-16 text-[var(--alert-red)] opacity-80 mb-4" />
+        <h2 className="text-2xl font-bold uppercase tracking-widest text-[var(--alert-red)] drop-shadow-md">Location Error</h2>
+        <p className="opacity-80 max-w-md text-center">{locationError}</p>
+        <button 
+          onClick={() => setRetryCount(prev => prev + 1)}
+          className="mt-4 px-8 py-3 bg-[var(--neon-purple)]/20 border border-[var(--neon-purple)] rounded-full hover:bg-[var(--neon-purple)]/40 transition-colors uppercase tracking-widest text-sm font-bold"
+        >
+          Try Again
+        </button>
+      </div>
+    );
+  }
+
   // SAFE APP INITIALIZATION 
-  // If data doesn't exist yet, we use a robust fallback instead of returning a loading screen.
   const safeData = appData || {
-    locationName: "Virtual City",
-    currentStatus: { aqi: 35, type: 'Excellent', pm25: 8, pm10: 15, temperature: 24, humidity: 40 },
+    locationName: "Unknown",
+    currentStatus: { aqi: 0, type: 'Unknown', pm25: 0, pm10: 0, temperature: 0, humidity: 0 },
     history: [], forecast: [], leaderboard: [],
-    suggestions: { health: ["Enjoy the clean air"], action: ["Perfect day for outdoor running"] }
+    suggestions: { health: [], action: [] }
   };
   
   const isDangerous = safeData.currentStatus.aqi >= 200;
+  const showHttpsWarning = window.location.protocol !== 'https:' && window.location.hostname !== 'localhost';
 
   const renderView = () => {
     switch (activeTab) {
@@ -261,6 +342,12 @@ function App() {
       </div>
 
       <Particles />
+
+      {showHttpsWarning && (
+        <div className="fixed top-0 left-0 w-full bg-yellow-500/10 border-b border-yellow-500/30 text-yellow-500 py-2 px-4 text-center font-bold tracking-wide text-xs z-[60] backdrop-blur-md">
+          Warning: Geolocation requires HTTPS to work properly.
+        </div>
+      )}
 
       {isDangerous && (
         <div className="fixed inset-0 pointer-events-none opacity-[0.15] bg-[var(--alert-red)] z-0 mix-blend-color animate-pulse" />
